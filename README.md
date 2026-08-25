@@ -88,7 +88,7 @@ flowchart LR
 |---|---|
 | `public/index.php` | Renderiza el sitio público completo server-side desde la base de datos. |
 | `admin/*.php` | Dashboard privado: login, verificación de correo, setup, recuperación de contraseña, edición de contenido. |
-| `api/*.php` | Endpoints JSON usados por el dashboard: `save.php` (guardado con CSRF), `upload-image.php` (subida de imágenes) — ambos con límite de solicitudes por IP además de CSRF. |
+| `api/*.php` | Endpoints JSON: `save.php` (guardado), `get.php` (lectura del contenido completo), `upload-image.php` (subida de imágenes) — todos con límite de solicitudes por IP. `save.php` y `get.php` aceptan la sesión del dashboard (con CSRF) o el token `MCP_API_TOKEN` para clientes automatizados (ver [Seguridad](#seguridad)). |
 | `src/Portfolio.php` | Lógica de lectura/escritura del contenido del portafolio. |
 | `src/auth.php` | Autenticación: login en dos pasos, sesiones, tokens de verificación/recuperación. |
 | `src/Mailer.php` | Envío de correos transaccionales vía la API HTTP de Brevo. |
@@ -202,7 +202,7 @@ portafolio-marco/
 ├── public/          → sitio público (index.php + assets/css, assets/js, uploads)
 ├── admin/           → dashboard privado (login, verify, verify-email, setup,
 │                      index, forgot/reset-password) + assets/css, assets/js
-├── api/             → endpoints JSON que usa el dashboard (save.php, upload-image.php),
+├── api/             → endpoints JSON (save.php, get.php, upload-image.php),
 │                      cada uno con su .htaccess propio (defensa adicional)
 ├── src/             → lógica: auth.php, Mailer.php, Portfolio.php, Cv.php, db.php,
 │                      helpers.php, config.php, logs/ (bitácora de seguridad,
@@ -283,6 +283,7 @@ Definidas en `.env` (ver `.env.example`), leídas por `src/config.php`:
 | `SITE_NAME` | Nombre del sitio, usado en correos y `<title>` | `Portafolio Web` |
 | `SITE_URL` | Dominio público real (sin `/` final, ej. `https://midominio.com`), usado para armar los links de recuperación de contraseña/verificación de correo | *(vacío → usa el Host de la petición, solo pensado para desarrollo local)* |
 | `ADMIN_ACCESS_KEY` | Clave secreta para poder abrir `/admin` (ver [Seguridad](#seguridad)) — genera la tuya con `php -r "echo bin2hex(random_bytes(20));"` | *(vacío → `/admin` no está protegido por clave, solo pensado para desarrollo local)* |
+| `MCP_API_TOKEN` | Token para que un cliente automatizado propio (p. ej. un servidor MCP) lea/guarde el contenido vía `api/get.php`/`api/save.php` con `Authorization: Bearer <token>` (ver [Seguridad](#seguridad)) — genera el tuyo con `php -r "echo bin2hex(random_bytes(20));"` | *(vacío → la API solo acepta la sesión del dashboard)* |
 
 Sin `BREVO_API_KEY`/`MAIL_FROM_EMAIL` configurados, el sitio funciona con
 normalidad pero ningún correo (verificación de cuenta, códigos de acceso,
@@ -341,6 +342,26 @@ funcione igual en hosts gratuitos que bloquean puertos SMTP salientes (ver
   archivos sin freno — mismo mecanismo que ya protegía login/reset/verify.
   `api/save.php` también pone un techo al tamaño de las listas que acepta
   (proyectos, habilidades, experiencia, etc.) por la misma razón.
+- **API con token para clientes automatizados**: `api/get.php` (lectura) y
+  `api/save.php` (guardado) aceptan también `Authorization: Bearer
+  <MCP_API_TOKEN>` (comparado con `hash_equals()`), pensado para un cliente
+  propio — p. ej. un servidor MCP — que edite el contenido sin pasar por el
+  navegador. Con la variable vacía esa puerta ni existe; los tokens
+  inválidos quedan en la bitácora, tienen su propio límite por IP y disparan
+  una alerta por correo desde el primer intento. `api/.htaccess` además
+  preserva el header `Authorization`, que Apache descarta cuando PHP corre
+  vía CGI/FastCGI (lo habitual en hosting compartido).
+- **Alertas de seguridad por correo**: los intentos dirigidos (clave de
+  `/admin` incorrecta, contraseña fallida en el login, token de API
+  inválido, código OTP fallido) y cualquier límite por IP excedido avisan al
+  administrador por correo, en lenguaje claro y con IP, ubicación
+  aproximada, navegador y una recomendación concreta de qué hacer en cada
+  caso. Llevan doble candado anti-abuso — máximo 1 correo por tipo de evento
+  e IP por hora, y un tope global de 10 alertas/hora — para que un ataque no
+  pueda inundar la bandeja del administrador ni quemar la cuota de envío
+  (que es también el canal del 2FA). El correo del código de acceso también
+  lo advierte: recibirlo sin haberlo pedido significa que alguien escribió
+  tu contraseña correcta, con botón directo para restablecerla.
 - **El cookie de la reja de `/admin` (`ADMIN_ACCESS_KEY`) ya funciona también
   en instalaciones dentro de una subcarpeta** (ej. XAMPP local en
   `htdocs/portafolio-marco/`), no solo en la raíz del dominio — antes su
@@ -615,7 +636,7 @@ flowchart LR
 |---|---|
 | `public/index.php` | Renders the full public site server-side from the database. |
 | `admin/*.php` | Private dashboard: login, email verification, setup, password recovery, content editing. |
-| `api/*.php` | JSON endpoints used by the dashboard: `save.php` (CSRF-protected saves), `upload-image.php` (image uploads) — both also rate-limited per IP on top of CSRF. |
+| `api/*.php` | JSON endpoints: `save.php` (saves), `get.php` (full-content reads), `upload-image.php` (image uploads) — all rate-limited per IP. `save.php` and `get.php` accept either the dashboard session (with CSRF) or the `MCP_API_TOKEN` token for automated clients (see [Implemented security](#implemented-security-1)). |
 | `src/Portfolio.php` | Reads/writes the portfolio content. |
 | `src/auth.php` | Authentication: two-step login, sessions, verification/recovery tokens. |
 | `src/Mailer.php` | Sends transactional email through Brevo's HTTP API. |
@@ -726,7 +747,7 @@ portafolio-marco/
 ├── public/          → public site (index.php + assets/css, assets/js, uploads)
 ├── admin/           → private dashboard (login, verify, verify-email, setup,
 │                      index, forgot/reset-password) + assets/css, assets/js
-├── api/             → JSON endpoints used by the dashboard (save.php, upload-image.php),
+├── api/             → JSON endpoints (save.php, get.php, upload-image.php),
 │                      each with its own .htaccess (extra layer of defense)
 ├── src/             → logic: auth.php, Mailer.php, Portfolio.php, Cv.php, db.php,
 │                      helpers.php, config.php, logs/ (security audit log,
@@ -808,6 +829,7 @@ Defined in `.env` (see `.env.example`), read by `src/config.php`:
 | `SITE_NAME` | Site name, used in emails and `<title>` | `Portafolio Web` |
 | `SITE_URL` | Real public domain (no trailing `/`, e.g. `https://mydomain.com`), used to build password-reset/email-verification links | *(empty → falls back to the request Host, local-dev only)* |
 | `ADMIN_ACCESS_KEY` | Secret key required to open `/admin` (see [Implemented security](#implemented-security-1)) — generate your own with `php -r "echo bin2hex(random_bytes(20));"` | *(empty → `/admin` isn't key-protected, local-dev only)* |
+| `MCP_API_TOKEN` | Token letting an automated client of your own (e.g. an MCP server) read/save content through `api/get.php`/`api/save.php` with `Authorization: Bearer <token>` (see [Implemented security](#implemented-security-1)) — generate your own with `php -r "echo bin2hex(random_bytes(20));"` | *(empty → the API only accepts the dashboard session)* |
 
 Without `BREVO_API_KEY`/`MAIL_FROM_EMAIL` configured, the site works
 normally but no email (account verification, access codes, password reset)
@@ -862,6 +884,25 @@ with Brevo" footer to every email — informational, not a bug.
   that already protected login/reset/verify. `api/save.php` also caps how
   many items its lists can contain (projects, skills, experience, etc.) for
   the same reason.
+- **Token-authenticated API for automated clients**: `api/get.php` (read)
+  and `api/save.php` (write) also accept `Authorization: Bearer
+  <MCP_API_TOKEN>` (compared with `hash_equals()`), meant for a client of
+  your own — e.g. an MCP server — that edits content without going through
+  the browser. With the variable empty that door doesn't even exist;
+  invalid tokens are logged, get their own per-IP rate limit, and trigger
+  an email alert from the very first attempt. `api/.htaccess` also
+  preserves the `Authorization` header, which Apache drops when PHP runs
+  via CGI/FastCGI (the norm on shared hosting).
+- **Security email alerts**: targeted probes (wrong `/admin` key, failed
+  login password, invalid API token, failed OTP code) and any exceeded
+  per-IP limit notify the administrator by email, in plain language, with
+  IP, approximate location, browser, and a concrete recommendation of what
+  to do for each case. A double anti-abuse lock — at most 1 email per event
+  type and IP per hour, plus a global cap of 10 alerts/hour — keeps an
+  attack from flooding the admin's inbox or burning the mail quota (which
+  is also the 2FA channel). The access-code email warns about it too:
+  receiving one you didn't request means someone typed your correct
+  password, with a direct reset button.
 - **The `/admin` gate cookie (`ADMIN_ACCESS_KEY`) now also works correctly
   when the project is installed inside a subfolder** (e.g. local XAMPP at
   `htdocs/portafolio-marco/`), not just at the domain root — its path used

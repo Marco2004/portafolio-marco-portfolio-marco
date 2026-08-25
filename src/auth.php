@@ -27,6 +27,117 @@ function log_security_event(string $event, array $context = []): void {
         PHP_EOL
     );
     error_log($line, 3, SECURITY_LOG_PATH);
+    maybe_send_security_alert($event, $context, $ip);
+}
+
+/**
+ * Eventos que además de quedar en la bitácora disparan una alerta por correo
+ * al administrador (ver maybe_send_security_alert()). Dos familias:
+ *
+ * - Insistencia: un freno por IP excedido (rate_limited, cualquier bucket) o
+ *   la cuenta bloqueada por contraseñas fallidas seguidas (account_locked).
+ * - Sondeo dirigido: admin_gate_denied, login_failed, mcp_token_denied y
+ *   otp_failed alertan desde el PRIMER intento, porque ninguno puede ocurrir
+ *   por accidente — probar una clave en "?key=", escribir una contraseña en
+ *   el login (que en producción vive detrás de la reja), mandar un Bearer a
+ *   la API, o fallar un OTP (pantalla a la que solo se llega con la
+ *   contraseña correcta) son actos de alguien que sabe qué está tocando. El
+ *   ruido de fondo real de internet (escáneres probando rutas a ciegas)
+ *   nunca genera estos eventos: la reja les responde 404 sin log.
+ *
+ * El doble candado de maybe_send_security_alert() (1 por evento+IP por hora,
+ * más el tope global por hora) es lo que hace viable alertar desde el primer
+ * intento sin que un ataque convierta la bandeja del admin en el objetivo.
+ * mail_send_failed jamás debe entrar aquí: alertar fallos de correo mandando
+ * correos es un bucle.
+ */
+const SECURITY_ALERT_EVENTS = [
+    'rate_limited',
+    'account_locked',
+    'admin_gate_denied',
+    'login_failed',
+    'mcp_token_denied',
+    'otp_failed',
+];
+
+function maybe_send_security_alert(string $event, array $context, string $ip): void {
+    // Guarda de reentrada: si el propio envío genera eventos de bitácora
+    // (ej. mail_send_failed dentro de send_email()), no se vuelve a entrar
+    // aquí. La lista de arriba ya excluye esos eventos, pero la guarda hace
+    // estructural el invariante en vez de depender de mantener la lista.
+    static $sending = false;
+    if ($sending || !in_array($event, SECURITY_ALERT_EVENTS, true)) {
+        return;
+    }
+    $sending = true;
+    try {
+        $pdo = get_pdo();
+
+        // Candado anti-diluvio: máximo UNA alerta por evento(+bucket)+IP por
+        // hora. Cuando un bot excede un freno, cada petición siguiente
+        // genera otro evento idéntico — sin este candado, el atacante
+        // controlaría la bandeja del admin y de paso quemaría la cuota
+        // diaria de Brevo, dejando sin correos al OTP del login real. Usa la
+        // misma tabla rate_limit_hits pero con consultas propias en vez de
+        // rate_limit_hit(): esa función registra en bitácora cada exceso, y
+        // que este candado "se exceda" es su operación normal (todo lo
+        // silenciado durante la hora), no un evento de seguridad que anotar.
+        // Reloj de PHP explícito en ambas consultas — regla "reloj único".
+        $alertBucket = cap('alert_' . $event . (isset($context['bucket']) ? '_' . $context['bucket'] : ''), 60);
+        $stmt = $pdo->prepare('SELECT COUNT(*) FROM rate_limit_hits WHERE bucket = :b AND ip = :ip AND created_at > :cutoff');
+        $stmt->execute(['b' => $alertBucket, 'ip' => $ip, 'cutoff' => date('Y-m-d H:i:s', time() - 3600)]);
+        if ((int) $stmt->fetchColumn() > 0) {
+            return;
+        }
+
+        // Segundo candado, global: máximo 10 alertas por hora entre TODOS los
+        // eventos e IPs juntos. El candado por IP no basta solo: una botnet
+        // con cientos de IPs distintas pasaría el dedupe individual y aun
+        // así convertiría las alertas en un diluvio. Diez correos en una
+        // hora dicen "estás bajo ataque coordinado" igual de bien que
+        // quinientos; el resto queda completo en la bitácora, que no tiene
+        // tope. La fila usa ip='*' porque este contador no pertenece a
+        // ninguna IP en particular. Se verifica ANTES de escribir el dedupe
+        // por IP: si el tope global silencia esta alerta, ese evento+IP no
+        // debe quedar marcado como "ya avisado" sin haberse avisado nunca.
+        $stmt = $pdo->prepare('SELECT COUNT(*) FROM rate_limit_hits WHERE bucket = :b AND ip = :ip AND created_at > :cutoff');
+        $stmt->execute(['b' => 'alert_global', 'ip' => '*', 'cutoff' => date('Y-m-d H:i:s', time() - 3600)]);
+        if ((int) $stmt->fetchColumn() >= 10) {
+            return;
+        }
+
+        $ins = $pdo->prepare('INSERT INTO rate_limit_hits (bucket, ip, created_at) VALUES (:b, :ip, :now)');
+        $ins->execute(['b' => $alertBucket, 'ip' => $ip, 'now' => date('Y-m-d H:i:s')]);
+        $ins->execute(['b' => 'alert_global', 'ip' => '*', 'now' => date('Y-m-d H:i:s')]);
+
+        // Proyecto de un solo administrador: la alerta va al correo de esa
+        // única cuenta. Sin cuenta creada todavía (setup.php pendiente) no
+        // hay a quién avisar y se omite en silencio.
+        $to = (string) ($pdo->query('SELECT email FROM admin_users ORDER BY id ASC LIMIT 1')->fetchColumn() ?: '');
+        if ($to === '') {
+            return;
+        }
+
+        // require_once aquí y no arriba del archivo: Mailer.php incluye
+        // auth.php (para log_security_event()), así que incluirlo al cargar
+        // crearía la dependencia circular que su cabecera promete evitar.
+        // En tiempo de ejecución ya no hay ciclo: su require de auth.php
+        // retorna de inmediato porque este archivo ya está cargado.
+        require_once __DIR__ . '/Mailer.php';
+        email_security_alert($to, [
+            'event' => $event,
+            'context' => $context,
+            'ip' => $ip,
+            'userAgent' => $_SERVER['HTTP_USER_AGENT'] ?? '',
+        ]);
+    } catch (Throwable $e) {
+        // Una alerta jamás debe tumbar la petición que la originó (ni la del
+        // admin ni la del atacante, que debe recibir su 429/404 normal). El
+        // detalle va al log de PHP, no a la bitácora — evita reentrar aquí.
+        error_log('security alert failed: ' . $e->getMessage());
+    } finally {
+        $sending = false;
+    }
 }
 
 function start_session_if_needed(): void {
@@ -112,7 +223,6 @@ function require_admin_gate(): void {
         // medio) que un bot podría probar a la velocidad de la red.
         $ip = $_SERVER['REMOTE_ADDR'] ?? '0.0.0.0';
         if (rate_limit_hit(get_pdo(), 'admin_gate', $ip, 20, 15 * 60)) {
-            log_security_event('admin_gate_rate_limited');
             http_response_code(404);
             exit;
         }
@@ -175,6 +285,49 @@ function require_csrf(): void {
     if (empty($_SESSION['csrf']) || !hash_equals($_SESSION['csrf'], $header)) {
         json_response(['error' => 'Token de seguridad inválido, recarga la página.'], 403);
     }
+}
+
+/**
+ * Autenticación para los endpoints de api/ que, además del dashboard (sesión
+ * + CSRF), aceptan al cliente automatizado del portafolio (el servidor MCP)
+ * vía "Authorization: Bearer <MCP_API_TOKEN>". El header decide el camino:
+ * si viene un Bearer se valida SOLO el token — el CSRF no aplica ahí porque
+ * no hay cookies ni sesión de por medio que un sitio de terceros pueda
+ * disparar desde un navegador; si no viene, se exige la sesión del dashboard
+ * con su CSRF, exactamente igual que antes de existir esta función. Con
+ * MCP_API_TOKEN vacío en .env todo Bearer se rechaza: la puerta ni existe
+ * hasta que el operador la configura, igual que ADMIN_ACCESS_KEY.
+ *
+ * Los Bearer fallidos llevan su propio bucket de rate limit ("mcp_token",
+ * mismo perfil que admin_gate) y quedan en la bitácora de seguridad — no
+ * porque el token sea adivinable (40 hex de random_bytes(), fuerza bruta
+ * irreal), sino para que un bot tanteando la API no obtenga rechazos
+ * instantáneos e ilimitados sin dejar rastro. Solo cuentan los fallos: el
+ * uso legítimo del conector nunca toca este bucket (su freno de volumen es
+ * el bucket ya existente del endpoint, ej. api_save).
+ */
+function require_login_api_or_token(): void {
+    // Con PHP vía CGI/FastCGI (lo normal en hosting compartido, ej.
+    // GoogieHost) Apache descarta el header Authorization antes de invocar
+    // PHP, salvo que api/.htaccess lo preserve explícitamente (ver el bloque
+    // SetEnvIf ahí — sin él, este bug solo aparecería en producción, nunca
+    // en XAMPP local, donde mod_php sí lo entrega directo). Según cómo se
+    // preserve, algunos setups lo entregan con el prefijo REDIRECT_; se leen
+    // ambos.
+    $auth = $_SERVER['HTTP_AUTHORIZATION'] ?? $_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ?? '';
+    if (str_starts_with($auth, 'Bearer ')) {
+        if (MCP_API_TOKEN !== '' && hash_equals(MCP_API_TOKEN, substr($auth, 7))) {
+            return;
+        }
+        $ip = $_SERVER['REMOTE_ADDR'] ?? '0.0.0.0';
+        if (rate_limit_hit(get_pdo(), 'mcp_token', $ip, 20, 15 * 60)) {
+            json_response(['error' => 'Demasiados intentos seguidos. Espera unos minutos.'], 429);
+        }
+        log_security_event('mcp_token_denied');
+        json_response(['error' => 'Token inválido'], 401);
+    }
+    require_login_api();
+    require_csrf();
 }
 
 /**
@@ -286,7 +439,17 @@ function rate_limit_hit(PDO $pdo, string $bucket, string $ip, int $maxHits, int 
             ->execute(['old' => date('Y-m-d H:i:s', time() - 86400)]);
     }
 
-    return $count > $maxHits;
+    if ($count > $maxHits) {
+        // Todo freno excedido queda en la bitácora (y de ahí puede salir la
+        // alerta por correo, ver maybe_send_security_alert()). Se registra
+        // aquí, en el único lugar por el que pasa cada bucket presente y
+        // futuro, en vez de repetir la línea en cada endpoint — antes solo
+        // admin_gate y mcp_token lo anotaban, cada uno en su llamador; los
+        // frenos de login/reset/OTP/API se excedían sin dejar rastro.
+        log_security_event('rate_limited', ['bucket' => $bucket, 'hits' => $count]);
+        return true;
+    }
+    return false;
 }
 
 function admin_exists(PDO $pdo): bool {

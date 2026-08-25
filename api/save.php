@@ -2,8 +2,9 @@
 require_once __DIR__ . '/../src/auth.php';
 require_once __DIR__ . '/../src/Portfolio.php';
 
-require_login_api();
-require_csrf();
+// Sesión del dashboard (con CSRF) o token Bearer del servidor MCP — ver el
+// docblock de esta función en src/auth.php.
+require_login_api_or_token();
 
 $pdo = get_pdo();
 

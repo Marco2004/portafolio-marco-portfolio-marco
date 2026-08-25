@@ -99,6 +99,14 @@ define('SITE_URL', rtrim(env('SITE_URL', ''), '/'));
 // prueba en XAMPP); en producción, ponerla en ".env" (nunca en este archivo).
 define('ADMIN_ACCESS_KEY', env('ADMIN_ACCESS_KEY', ''));
 
+// Token para el cliente automatizado del portafolio (el servidor MCP) sobre
+// api/get.php y api/save.php, vía "Authorization: Bearer <token>" — ver
+// require_login_api_or_token() en src/auth.php. Mismo criterio que
+// ADMIN_ACCESS_KEY: vacío por default significa que esa puerta ni existe
+// (cualquier Bearer se rechaza), y el valor real se genera con
+// php -r "echo bin2hex(random_bytes(20));" y vive solo en ".env".
+define('MCP_API_TOKEN', env('MCP_API_TOKEN', ''));
+
 // Envío de correo (verificación de correo, códigos de acceso, recuperación de
 // contraseña) vía la API HTTP de Brevo (https://www.brevo.com, plan gratuito:
 // 300 correos/día) en vez de SMTP — los hosts gratuitos (ej. Google Cloud)

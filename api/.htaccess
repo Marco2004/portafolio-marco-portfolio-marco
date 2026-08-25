@@ -24,3 +24,15 @@ Options -Indexes
         Deny from all
     </IfModule>
 </FilesMatch>
+
+# PHP vía CGI/FastCGI (lo normal en hosting compartido) no recibe el header
+# Authorization: Apache lo descarta antes de invocar PHP, así que
+# $_SERVER['HTTP_AUTHORIZATION'] llega vacío y el token Bearer del servidor
+# MCP (ver require_login_api_or_token() en src/auth.php) fallaría siempre con
+# 401 — solo en producción, nunca en XAMPP local (mod_php sí lo entrega), el
+# peor tipo de bug de despliegue. Este bloque lo preserva explícitamente.
+# Dentro de IfModule por el mismo criterio del .htaccess raíz: si el módulo
+# no está, el bloque simplemente no hace nada en vez de tirar un error 500.
+<IfModule mod_setenvif.c>
+    SetEnvIf Authorization "(.+)" HTTP_AUTHORIZATION=$1
+</IfModule>
