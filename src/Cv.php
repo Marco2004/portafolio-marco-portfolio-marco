@@ -67,6 +67,7 @@ function render_cv_html(array $data, string $lang, array $i18n): string {
         $bulletsEn = t_list($x['bullets'], $x['bulletsEn'], 'en');
         $bulletsVisible = t_list($x['bullets'], $x['bulletsEn'], $lang);
     ?>
+        <div class="resume-entry">
         <div class="resume-row">
             <span class="resume-row__title"<?= dyn_attrs($x['role'], $x['roleEn']) ?>><?= e(t($x['role'], $x['roleEn'], $lang)) ?></span>
             <span class="resume-row__date"<?= dyn_attrs($x['dateRange'], $x['dateRangeEn']) ?>><?= e(t($x['dateRange'], $x['dateRangeEn'], $lang)) ?></span>
@@ -77,18 +78,24 @@ function render_cv_html(array $data, string $lang, array $i18n): string {
                 <li data-i18n-dynamic data-es="<?= e($bullet) ?>" data-en="<?= e($bulletsEn[$i]) ?>"><?= e($bulletsVisible[$i]) ?></li>
             <?php endforeach; ?>
         </ul>
+        </div>
     <?php endforeach; ?>
 
+    <div class="resume-block">
     <h2 class="resume-section-title" data-i18n="cv.h.edu"><?= $tr('cv.h.edu') ?></h2>
     <?php foreach ($educationEntries as $edu): ?>
+        <div class="resume-entry">
         <div class="resume-row">
             <span class="resume-row__title"<?= dyn_attrs($edu['degree'], $edu['degreeEn']) ?>><?= e(t($edu['degree'], $edu['degreeEn'], $lang)) ?></span>
             <span class="resume-row__date"<?= dyn_attrs($edu['dateRange'], $edu['dateRangeEn']) ?>><?= e(t($edu['dateRange'], $edu['dateRangeEn'], $lang)) ?></span>
         </div>
         <p class="resume-meta"<?= dyn_attrs($edu['org'], $edu['orgEn']) ?>><?= e(t($edu['org'], $edu['orgEn'], $lang)) ?></p>
         <p class="resume-meta"><span data-i18n="cv.status.prefix"><?= $tr('cv.status.prefix') ?></span> <span<?= dyn_attrs($edu['status'], $edu['statusEn']) ?>><?= e(t($edu['status'], $edu['statusEn'], $lang)) ?></span></p>
+        </div>
     <?php endforeach; ?>
+    </div>
 
+    <div class="resume-block">
     <h2 class="resume-section-title" data-i18n="cv.h.skills"><?= $tr('cv.h.skills') ?></h2>
     <p class="resume-paragraph">
         <?php foreach ($skills as $cat):
@@ -98,7 +105,9 @@ function render_cv_html(array $data, string $lang, array $i18n): string {
             <?= e($itemNames) ?>.
         <?php endforeach; ?>
     </p>
+    </div>
 
+    <div class="resume-block">
     <h2 class="resume-section-title" data-i18n="cv.h.certs"><?= $tr('cv.h.certs') ?></h2>
     <div class="resume-certs">
         <?php foreach ($certifications as $c):
@@ -107,9 +116,10 @@ function render_cv_html(array $data, string $lang, array $i18n): string {
             // "issuer", se arma siempre a partir de issueDate (ver punto 6),
             // para que nunca quede desincronizada del dato real usado para
             // ordenar. Antes el CV se saltaba este paso y solo mostraba el
-            // emisor, sin fecha.
-            $dateEs = format_es_date_long($c['issueDate'] ?? null, 'es');
-            $dateEn = format_es_date_long($c['issueDate'] ?? null, 'en');
+            // emisor, sin fecha. Aquí va solo "Mes de Año": del curso se conoce
+            // el mes, y el día 01 guardado es únicamente un relleno.
+            $dateEs = format_es_month_year($c['issueDate'] ?? null, 'es');
+            $dateEn = format_es_month_year($c['issueDate'] ?? null, 'en');
             $issuerFullEs = $dateEs !== '' ? (($c['issuer'] ?? '') . ' · ' . $dateEs) : ($c['issuer'] ?? '');
             $issuerFullEn = $dateEn !== '' ? (($c['issuerEn'] ?: $c['issuer'] ?? '') . ' · ' . $dateEn) : ($c['issuerEn'] ?? '');
         ?>
@@ -119,7 +129,9 @@ function render_cv_html(array $data, string $lang, array $i18n): string {
             </div>
         <?php endforeach; ?>
     </div>
+    </div>
 
+    <div class="resume-block">
     <h2 class="resume-section-title" data-i18n="cv.h.langs"><?= $tr('cv.h.langs') ?></h2>
     <p class="resume-paragraph">
         <?php
@@ -135,6 +147,7 @@ function render_cv_html(array $data, string $lang, array $i18n): string {
             <span data-i18n-dynamic data-es="<?= e($langDesc) ?>" data-en="<?= e($langDescEn) ?>"><?= e($visibleDesc) ?></span>.
         <?php endforeach; ?>
     </p>
+    </div>
     <?php
     return ob_get_clean();
 }
